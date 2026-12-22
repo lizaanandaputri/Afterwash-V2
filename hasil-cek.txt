@@ -1,0 +1,938 @@
+===== routes\web.php ===== 
+<?php
+
+use App\Http\Controllers\HomeController;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+
+// Halaman utama diarahkan ke /home (atau ke /login jika belum login)
+Route::get('/', function () {
+    return Auth::check() ? redirect('/home') : redirect('/login');
+});
+
+Auth::routes();
+
+Route::get('/home', [HomeController::class, 'index'])->name('home');
+
+Route::post('/orders', function (Request $request) {
+    $request->validate([
+        'service_id'     => 'required|exists:services,id',
+        'payment_method' => 'required|in:qris',
+        'notes'          => 'nullable|string',
+    ]);
+
+    $service = DB::table('services')->where('id', $request->service_id)->first();
+    $orderCode = 'LND-' . now()->format('Ymd') . '-' . rand(100, 999);
+
+    DB::transaction(function () use ($request, $service, $orderCode) {
+        $orderId = DB::table('order_details')->insertGetId([
+            'order_code' => $orderCode,
+            'user_id'    => Auth::id(),
+            'service_id' => $service->id,
+            'quantity'   => 0,
+            'subtotal'   => 0,
+            'status'     => 'pending',
+            'notes'      => $request->notes,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('payments')->insert([
+            'order_detail_id' => $orderId,
+            'payment_method'  => $request->payment_method,
+            'amount'          => 0,
+            'payment_status'  => 'unpaid',
+            'created_at'      => now(),
+            'updated_at'      => now(),
+        ]);
+    });
+
+    return redirect()->route('home')->with('success', 'Pesanan ' . $orderCode . ' berhasil dibuat! Menunggu penimbangan admin.');
+})->middleware('auth')->name('orders.store');===== app\Models\User.php =====  
+<?php
+
+namespace App\Models;
+
+// use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Database\Factories\UserFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+
+#[Fillable(['name', 'email', 'password'])]
+#[Hidden(['password', 'remember_token'])]
+class User extends Authenticatable
+{
+    /** @use HasFactory<UserFactory> */
+    use HasFactory, Notifiable;
+
+    /**
+     * Get the attributes that should be cast.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+        ];
+    }
+}
+===== app\Http\Controllers\Controller.php =====  
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Foundation\Validation\ValidatesRequests;
+use Illuminate\Routing\Controller as BaseController;
+
+class Controller extends BaseController
+{
+    use AuthorizesRequests, ValidatesRequests;
+}
+===== app\Http\Controllers\HomeController.php =====  
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+
+class HomeController extends Controller
+{
+    public function __construct()
+    {
+        $this->middleware('auth');
+    }
+
+    public function index()
+    {
+        $services = DB::table('services')->get();
+
+        $orders = DB::table('order_details')
+            ->join('services', 'order_details.service_id', '=', 'services.id')
+            ->leftJoin('payments', 'payments.order_detail_id', '=', 'order_details.id')
+            ->where('order_details.user_id', Auth::id())
+            ->select(
+                'order_details.*',
+                'services.name as service_name',
+                'services.unit',
+                'payments.payment_method',
+                'payments.payment_status'
+            )
+            ->latest('order_details.created_at')
+            ->get();
+
+        return view('home', compact('services', 'orders'));
+    }
+}===== app\Http\Controllers\Auth\ConfirmPasswordController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Foundation\Auth\ConfirmsPasswords;
+
+class ConfirmPasswordController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Confirm Password Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller is responsible for handling password confirmations and
+    | uses a simple trait to include the behavior. You're free to explore
+    | this trait and override any functions that require customization.
+    |
+    */
+
+    use ConfirmsPasswords;
+
+    /**
+     * Where to redirect users when the intended url fails.
+     *
+     * @var string
+     */
+    protected $redirectTo = '/home';
+
+    /**
+     * Create a new controller instance.
+     *
+     * @return void
+     */
+    public function __construct()
+    {
+        $this->middleware('auth');
+    }
+}
+===== app\Http\Controllers\Auth\ForgotPasswordController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Foundation\Auth\SendsPasswordResetEmails;
+
+class ForgotPasswordController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Password Reset Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller is responsible for handling password reset emails and
+    | includes a trait which assists in sending these notifications from
+    | your application to your users. Feel free to explore this trait.
+    |
+    */
+
+    use SendsPasswordResetEmails;
+}
+===== app\Http\Controllers\Auth\LoginController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Foundation\Auth\AuthenticatesUsers;
+
+class LoginController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Login Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller handles authenticating users for the application and
+    | redirecting them to your home screen. The controller uses a trait
+    | to conveniently provide its functionality to your applications.
+    |
+    */
+
+    use AuthenticatesUsers;
+
+    /**
+     * Where to redirect users after login.
+     *
+     * @var string
+     */
+    protected $redirectTo = '/home';
+
+    /**
+     * Create a new controller instance.
+     *
+     * @return void
+     */
+    public function __construct()
+    {
+        $this->middleware('guest')->except('logout');
+        $this->middleware('auth')->only('logout');
+    }
+}
+===== app\Http\Controllers\Auth\RegisterController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use App\Models\User;
+use Illuminate\Foundation\Auth\RegistersUsers;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Validator;
+
+class RegisterController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Register Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller handles the registration of new users as well as their
+    | validation and creation. By default this controller uses a trait to
+    | provide this functionality without requiring any additional code.
+    |
+    */
+
+    use RegistersUsers;
+
+    /**
+     * Where to redirect users after registration.
+     *
+     * @var string
+     */
+    protected $redirectTo = '/home';
+
+    /**
+     * Create a new controller instance.
+     *
+     * @return void
+     */
+    public function __construct()
+    {
+        $this->middleware('guest');
+    }
+
+    /**
+     * Get a validator for an incoming registration request.
+     *
+     * @return \Illuminate\Contracts\Validation\Validator
+     */
+    protected function validator(array $data)
+    {
+        return Validator::make($data, [
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', 'unique:users'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+    }
+
+    /**
+     * Create a new user instance after a valid registration.
+     *
+     * @return User
+     */
+    protected function create(array $data)
+    {
+        return User::create([
+            'name' => $data['name'],
+            'email' => $data['email'],
+            'password' => Hash::make($data['password']),
+        ]);
+    }
+}
+===== app\Http\Controllers\Auth\ResetPasswordController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Foundation\Auth\ResetsPasswords;
+
+class ResetPasswordController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Password Reset Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller is responsible for handling password reset requests
+    | and uses a simple trait to include this behavior. You're free to
+    | explore this trait and override any methods you wish to tweak.
+    |
+    */
+
+    use ResetsPasswords;
+
+    /**
+     * Where to redirect users after resetting their password.
+     *
+     * @var string
+     */
+    protected $redirectTo = '/home';
+}
+===== app\Http\Controllers\Auth\VerificationController.php =====  
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Foundation\Auth\VerifiesEmails;
+
+class VerificationController extends Controller
+{
+    /*
+    |--------------------------------------------------------------------------
+    | Email Verification Controller
+    |--------------------------------------------------------------------------
+    |
+    | This controller is responsible for handling email verification for any
+    | user that recently registered with the application. Emails may also
+    | be re-sent if the user didn't receive the original email message.
+    |
+    */
+
+    use VerifiesEmails;
+
+    /**
+     * Where to redirect users after verification.
+     *
+     * @var string
+     */
+    protected $redirectTo = '/home';
+
+    /**
+     * Create a new controller instance.
+     *
+     * @return void
+     */
+    public function __construct()
+    {
+        $this->middleware('auth');
+        $this->middleware('signed')->only('verify');
+        $this->middleware('throttle:6,1')->only('verify', 'resend');
+    }
+}
+===== database\migrations\0001_01_01_000000_create_users_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('users', function (Blueprint $table) {
+    $table->id();
+    $table->string('name');
+    $table->string('email')->unique();
+    $table->timestamp('email_verified_at')->nullable();
+    $table->string('password');
+    $table->enum('role', ['admin', 'staff', 'customer'])->default('customer');
+    $table->string('phone', 20)->nullable();
+    $table->text('address')->nullable();
+    $table->rememberToken();
+    $table->timestamps();
+});
+
+        Schema::create('password_reset_tokens', function (Blueprint $table) {
+            $table->string('email')->primary();
+            $table->string('token');
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('sessions', function (Blueprint $table) {
+            $table->string('id')->primary();
+            $table->foreignId('user_id')->nullable()->index();
+            $table->string('ip_address', 45)->nullable();
+            $table->text('user_agent')->nullable();
+            $table->longText('payload');
+            $table->integer('last_activity')->index();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('users');
+        Schema::dropIfExists('password_reset_tokens');
+        Schema::dropIfExists('sessions');
+    }
+};
+===== database\migrations\0001_01_01_000001_create_cache_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('cache', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->mediumText('value');
+            $table->bigInteger('expiration')->index();
+        });
+
+        Schema::create('cache_locks', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->bigInteger('expiration')->index();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('cache');
+        Schema::dropIfExists('cache_locks');
+    }
+};
+===== database\migrations\2026_11_20_094232_create_services_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('services', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('unit', 20)->default('kg');
+            $table->decimal('price', 10, 2);
+            $table->integer('estimated_days')->default(2);
+            $table->text('description')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('services');
+    }
+};===== database\migrations\2026_11_20_094304_create__order__details_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('order_details', function (Blueprint $table) {
+            $table->id();
+            $table->string('order_code')->unique();
+            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
+            $table->foreignId('service_id')->constrained('services')->restrictOnDelete();
+            $table->decimal('quantity', 8, 2);
+            $table->decimal('subtotal', 10, 2);
+            $table->enum('status', ['pending', 'washing', 'drying', 'ironing', 'ready', 'completed'])->default('pending');
+            $table->text('notes')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('order_details');
+    }
+};===== database\migrations\2026_11_20_094332_create_payments_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('payments', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('order_detail_id')->constrained('order_details')->cascadeOnDelete();
+            $table->enum('payment_method', ['cash', 'transfer', 'qris', 'ewallet'])->default('cash');
+            $table->decimal('amount', 10, 2);
+            $table->enum('payment_status', ['unpaid', 'paid', 'partial'])->default('unpaid');
+            $table->timestamp('paid_at')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('payments');
+    }
+};===== database\migrations\2026_12_13_063529_create_addresses_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('addresses', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
+
+            $table->string('label_alamat', 50);
+            $table->string('nama_penerima', 100);
+            $table->string('no_hp', 15);
+            $table->text('alamat_lengkap');
+            $table->text('patokan')->nullable();
+            $table->boolean('is_default')->default(false);
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('addresses');
+    }
+};===== database\migrations\2026_12_13_063641_create_orders_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('orders', function (Blueprint $table) {
+            $table->id();
+            $table->string('kode_pesanan', 30)->unique();
+
+            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
+
+            $table->foreignId('address_id')->constrained('addresses')->restrictOnDelete();
+
+            $table->dateTime('tanggal_pesan');
+            $table->dateTime('jadwal_jemput')->nullable();
+
+            $table->text('catatan')->nullable();
+
+            $table->enum('status_pesanan', [
+                'menunggu_penjemputan',
+                'dijemput',
+                'diterima_laundry',
+                'diproses',
+                'siap_diantar',
+                'dalam_pengantaran',
+                'selesai',
+                'dibatalkan'
+            ])->default('menunggu_penjemputan');
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('orders');
+    }
+};===== database\migrations\2026_12_13_063752_create_pickups_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('pickups', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')->unique()
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->foreignId('admin_id')
+                ->nullable()->constrained('users')->nullOnDelete();
+
+            $table->dateTime('jadwal_jemput');
+            $table->dateTime('tanggal_diambil')->nullable();
+
+            $table->enum('status_jemput', [
+                'menunggu',
+                'ditugaskan',
+                'dalam_perjalanan',
+                'berhasil',
+                'gagal'
+            ])->default('menunggu');
+
+            $table->text('catatan')->nullable();
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('pickups');
+    }
+};===== database\migrations\2026_12_13_063858_create_weighings_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('weighings', function (Blueprint $table) {
+            $table->id();
+            $table->timestamps();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('weighings');
+    }
+};
+===== database\migrations\2026_12_13_064121_create_transactions_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('transactions', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')->unique()
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->decimal('subtotal', 12, 2)->default(0);
+            $table->decimal('biaya_jemput', 12, 2)->default(0);
+            $table->decimal('biaya_antar', 12, 2)->default(0);
+            $table->decimal('diskon', 12, 2)->default(0);
+            $table->decimal('total_harga', 12, 2)->default(0);
+
+            $table->dateTime('tanggal_transaksi');
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('transactions');
+    }
+};===== database\migrations\2026_12_13_064639_create_receipts_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('receipts', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('transaction_id')->unique()
+                ->constrained('transactions')->cascadeOnDelete();
+
+            $table->string('nomor_struk', 50)->unique();
+            $table->dateTime('tanggal_cetak');
+            $table->string('file_struk', 255)->nullable();
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('receipts');
+    }
+};===== database\migrations\2026_12_13_064730_create_laundry_processes.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('laundry_processes', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->foreignId('petugas_id')
+                ->nullable()->constrained('users')->nullOnDelete();
+
+            $table->enum('tahap', [
+                'penyortiran',
+                'pencucian',
+                'pengeringan',
+                'penyetrikaan',
+                'pelipatan',
+                'pengemasan'
+            ]);
+
+            $table->dateTime('waktu_mulai')->nullable();
+            $table->dateTime('waktu_selesai')->nullable();
+            $table->text('catatan')->nullable();
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('laundry_processes');
+    }
+};===== database\migrations\2026_12_13_065149_create_order_status_histories.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('order_status_histories', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->foreignId('user_id')
+                ->nullable()->constrained('users')->nullOnDelete();
+
+            $table->string('status', 50);
+            $table->text('keterangan')->nullable();
+            $table->dateTime('waktu');
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('order_status_histories');
+    }
+};===== database\migrations\2026_12_13_065332_create_deliveries_table.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('deliveries', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')->unique()
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->foreignId('admin_id')
+                ->nullable()->constrained('users')->nullOnDelete();
+
+            $table->foreignId('address_id')
+                ->constrained('addresses')->restrictOnDelete();
+
+            $table->dateTime('jadwal_antar')->nullable();
+            $table->dateTime('tanggal_diterima')->nullable();
+
+            $table->string('nama_penerima', 100)->nullable();
+
+            $table->enum('status_antar', [
+                'menunggu',
+                'ditugaskan',
+                'dalam_perjalanan',
+                'berhasil',
+                'gagal'
+            ])->default('menunggu');
+
+            $table->string('bukti_terima', 255)->nullable();
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('deliveries');
+    }
+};===== database\migrations\2026_12_13_065729_create_notifications.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('user_id')
+                ->constrained('users')->cascadeOnDelete();
+
+            $table->foreignId('order_id')
+                ->nullable()->constrained('orders')->nullOnDelete();
+
+            $table->string('judul', 100);
+            $table->text('pesan');
+            $table->boolean('status_baca')->default(false);
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('notifications');
+    }
+};===== database\migrations\2026_12_13_065800_create_review.php =====  
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('reviews', function (Blueprint $table) {
+            $table->id();
+
+            $table->foreignId('order_id')->unique()
+                ->constrained('orders')->cascadeOnDelete();
+
+            $table->foreignId('user_id')
+                ->constrained('users')->cascadeOnDelete();
+
+            $table->unsignedTinyInteger('rating');
+            $table->text('komentar')->nullable();
+            $table->dateTime('tanggal_ulasan');
+
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('reviews');
+    }
+};
